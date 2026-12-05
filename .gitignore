@@ -69,3 +69,6 @@ Testing/
 .cache/
 
 .vs/
+
+# Spec screenshots / reference material (local only)
+CONTEXT/
