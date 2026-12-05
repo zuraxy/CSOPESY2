@@ -1,0 +1,98 @@
+MO2 CLI test charters
+
+Run from SOURCE with the compiled emulator and Python 3.9 or later:
+  python tests/cli_charters.py build/csopesy.exe
+  python tests/cli_charters.py build/csopesy.exe --case isolation
+  python tests/cli_charters.py build/csopesy.exe --case reference-fcfs --case reference-rr
+
+Each case starts a fresh emulator in its own folder. The runner writes the config,
+timestamped commands and replies, backing store, and results under charters/ next
+to the executable. Use --output DIR for a different parent directory. A failed
+case returns a nonzero exit code. To rehearse by hand, copy the case's config.txt
+to the launch folder and follow its transcript. Give each process time to reach
+the indicated checkpoint; tick counts and host timings vary between runs.
+
+Unless a case overrides them, the config is one FCFS core, 64 bytes of RAM,
+one 64-byte frame, zero execution delay, and 256 bytes per generated process.
+The question in each charter is the property to check when varying the inputs.
+
+1. Admission and recovery (--case admission)
+   Can a failed setup or rejected command partially create a process?
+   Before initialize, issue vmstat and exit. Remove mem-per-frame from the test
+   config, try initialize, restore it and retry in the same session. Try sizes
+   32, 63, 65, 65537, -64 and 64B. Try scripts of 0, 51 and 50 instructions.
+   Expect initialization to recover, no process named rejected, and one finished
+   process for the valid script. A duplicate name must not replace that process.
+   Its 49 increments followed by PRINT must give 49.
+
+2. Instruction syntax (--case syntax)
+   Can malformed punctuation silently change what runs?
+   Try WRITE(0x40,,42), READ(x,0x40, an extra closing parenthesis, and junk
+   before a FOR body. Retry the same process name with WRITE(0x40, 42),
+   READ(x, 0x40) and PRINT("x;=" + x). Each rejection should say invalid
+   command. The retry should print x;=42 with the semicolon intact.
+
+3. Address boundaries and fault isolation (--case bounds)
+   Use two cores and one 64-byte frame. In a 65536-byte process, read a fresh
+   page, write 99999 to 0xFFFE and -9 to 0x0040, then read both words.
+   In other processes, WRITE starting at the last byte of a 64-byte allocation
+   and READ at 0x10000 in a 65536-byte allocation. Put a PRINT after each fault.
+   Expect 0/65535/0 from the valid process. Each failed process should stop at
+   instruction zero, and screen -r should show its timestamp and exact address.
+   After all three retire, check that no frame or live swap record remains.
+
+4. Cross-page process isolation (--case isolation)
+   Use two cores, one frame, and two 256-byte processes. In each, WRITE a distinct
+   value (513 or 43981) at 0x7F, then SLEEP 90. This word straddles two pages.
+   While both sleep, inspect csopesy-backing-store.txt. Both process names must
+   have live records. On waking, each process must print its original variable,
+   its own two-byte value and zero from an untouched page. Inspect the file again
+   after completion: there should be no live records. The runner saves the
+   mid-run file as backing-during-sleep.txt for comparison.
+
+5. Demand paging before dispatch (--case dispatch)
+   Occupy the sole FCFS core with FOR([ADD spin spin 1], 160). Queue a 65536-byte
+   process that writes and reads 99 at 0xFFFE. While the holder runs, inspect
+   vmstat and screen -r queued. Expect one page-in, zero evictions and zero
+   instructions completed for queued. After dispatch expect evictions, output
+   99, and all physical memory returned.
+
+6. Full symbol table (--case symbols)
+   Declare v0 through v31. Attempt a 33rd declaration and a READ into another
+   new variable. Write 4567 to a data page and read it into the existing v31.
+   Subtract below zero and add beyond 65535 in two other slots. Expect
+   0/65535/4567/0/0. Existing variables must still work after the table fills.
+
+7. Active versus waiting (--case pressure-report)
+   Give four FCFS cores a single 64-byte frame. Run four 80-instruction jobs.
+   Once eviction is underway, vmstat should show one active and three inactive.
+   screen -ls should show 25% utilization. process-smi should account for
+   exactly 64 resident bytes across the four jobs. All four must finish.
+
+8. Stop, drain and restart (--case drain)
+   Use four RR cores, quantum one, two 64-byte frames and 12 instructions per
+   generated job. Start generation, wait for at least eight arrivals, stop it
+   with work outstanding, and record the total accepted population. Let the
+   queue drain. Repeat for at least five new arrivals. Expect no post-stop
+   arrivals, all accepted jobs finished, no faults, and empty frames after each
+   drain. Check report-util on disk against the final vmstat completion count.
+
+9-10. Memory values across scheduling policies (--case reference-fcfs,
+       --case reference-rr)
+   Run six repeatable programs using seeds 0 through 5. Each performs 12 writes
+   and 12 reads, interleaved with PRINT, at ordinary, overlapping, odd and
+   page-boundary addresses. First run with two FCFS cores and 4096 bytes of RAM.
+   Then repeat with four RR cores, quantum one and one 64-byte frame. A separate
+   byte array for each process predicts all 72 values in each configuration.
+   Expect identical per-process logs in both runs, zero evictions with ample RAM
+   and nonzero evictions with the single frame.
+
+11. Maximum cores, one frame and overflow queue (--case oversubscribed)
+   Use 128 RR cores, quantum one and one 64-byte frame. Launch 129 processes
+   with different tags. Each writes its tag to virtual address 0x7E, reads it
+   back and prints it. Expect 129 completions, all 129 tags correct, no access
+   violations, and no occupied frames or live swap records at the end.
+
+For every vmstat sample, the runner also checks that used plus free bytes equal
+total memory, resident frames account for used bytes, and active plus idle CPU
+ticks equal total ticks. Each console response and progress wait has a timeout.

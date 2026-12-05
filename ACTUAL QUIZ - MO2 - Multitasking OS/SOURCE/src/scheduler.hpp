@@ -98,7 +98,6 @@ struct MemoryReport {
     std::uint64_t idleTicks;
     std::uint64_t activeTicks;
     std::uint64_t totalTicks;
-    std::size_t onCpu;
     std::size_t waiting;
     std::size_t finished;
     std::size_t terminated;

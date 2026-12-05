@@ -223,7 +223,7 @@ void showVmstat(const MemoryReport& report) {
     row(memory.totalFrames, "total frames");
     row(memory.usedFrames, "used frames");
     row(memory.totalFrames - memory.usedFrames, "free frames");
-    row(report.onCpu, "active processes");
+    row(report.usedCores, "active processes");
     row(report.waiting, "inactive processes");
     row(report.finished, "finished processes");
     row(report.terminated, "processes shut down by access violation");
@@ -362,8 +362,6 @@ int main() {
                 } else {
                     std::cout << "Available commands: process-smi, exit\n";
                 }
-            } else if (noArgs && name == "exit") {
-                break;
             } else if (noArgs && name == "initialize") {
                 if (runtime) {
                     std::cout << "The emulator is already initialized.\n";
@@ -373,6 +371,8 @@ int main() {
                 }
             } else if (!runtime) {
                 std::cout << "Run initialize first.\n";
+            } else if (noArgs && name == "exit") {
+                break;
             } else if (name == "screen") {
                 screenCommand(line, command, *runtime, current, clear);
             } else if (noArgs && name == "screen-ls") {

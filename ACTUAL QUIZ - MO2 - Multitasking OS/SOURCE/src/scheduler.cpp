@@ -118,7 +118,7 @@ public:
     Symbols(MemoryManager& memory, ProcessId id, Execution& execution)
         : memory_(memory), id_(id), execution_(execution) {}
 
-    // Declares the variable with 0 on first use. Empty when all 32 slots are taken.
+    // Reserves a variable slot. The caller writes its initial value.
     std::optional<std::size_t> declare(const std::string& name) {
         const auto found = execution_.symbols.find(name);
         if (found != execution_.symbols.end()) {
@@ -129,7 +129,6 @@ public:
         }
         const std::size_t offset = execution_.symbols.size() * 2;
         execution_.symbols.emplace(name, offset);
-        store(offset, 0);
         return offset;
     }
 
@@ -147,7 +146,12 @@ public:
             return *literal;
         }
         const auto& name = std::get<std::string>(operand);
-        declare(name);
+        if (execution_.symbols.find(name) == execution_.symbols.end()) {
+            if (const auto offset = declare(name)) {
+                store(*offset, 0);
+            }
+            return 0;
+        }
         return value(name);
     }
 
@@ -287,7 +291,7 @@ std::size_t Scheduler::fitMemory(const Program& program) const {
     std::size_t size = config_.minProcessMemory;
     if (const auto highest = highestAddress(program)) {
         // A uint16 at `highest` also occupies the next byte.
-        while (size < maxMemory && *highest + 1 >= size) {
+        while (size < maxMemory && *highest >= size - 1) {
             size *= 2;
         }
     }
@@ -375,17 +379,16 @@ Utilization Scheduler::utilization() const {
 MemoryReport Scheduler::memoryReport() const {
     const std::uint64_t total = tick_ * cores_.size();
     MemoryReport report{cores_.size(), 0, memory_.stats(), total - activeTicks_, activeTicks_,
-                        total, 0, 0, 0, 0, {}};
-    for (const auto& core : cores_) {
-        if (core.process && !core.stalled) {
-            ++report.usedCores;
-        }
-    }
+                        total, 0, 0, 0, {}};
     for (const auto& process : processes_) {
         const auto& summary = process.summary;
         switch (summary.state) {
         case State::running:
-            ++report.onCpu;
+            if (cores_[*summary.core].stalled) {
+                ++report.waiting;
+            } else {
+                ++report.usedCores;
+            }
             break;
         case State::finished:
             ++report.finished;

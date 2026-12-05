@@ -57,6 +57,12 @@ Tests (optional):
 
   ctest --test-dir build --output-on-failure
 
+Black-box CLI charters (Python 3.9+):
+
+  python tests/cli_charters.py build/csopesy.exe
+
+See tests/CHARTERS.txt for the scenarios, expected results, and how to replay one.
+
 ======================================
 
 Configuration (src\config.txt):

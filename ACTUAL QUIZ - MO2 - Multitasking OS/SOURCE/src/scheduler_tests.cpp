@@ -218,6 +218,12 @@ void checkMemoryAccess() {
     expect(messages(scheduler, good) == std::vector<std::string>{"0 42 513"},
            "READ/WRITE incorrect, including a word straddling two pages");
 
+    const auto alias = scheduler.create("alias", parseProgram(
+        "WRITE 0x0 42; READ x 0x0; PRINT(\"\" + x)"), 64);
+    runUntilDone(scheduler, "alias");
+    expect(messages(scheduler, alias) == std::vector<std::string>{"42"},
+           "READ initialized its destination before fetching the source value");
+
     const auto bad = scheduler.create("bad", parseProgram("PRINT(\"a\"); WRITE 0x500 1; PRINT(\"b\")"),
                                       256);
     runUntilDone(scheduler, "bad");

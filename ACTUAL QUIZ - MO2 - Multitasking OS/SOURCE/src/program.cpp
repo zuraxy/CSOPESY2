@@ -4,6 +4,7 @@
 #include <cctype>
 #include <charconv>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 
 namespace csopesy {
@@ -143,7 +144,7 @@ Instruction parseInstruction(const std::string& text, unsigned depth) {
         const auto open = rest.find('[');
         const auto close = rest.rfind(']');
         if (depth == 3 || open == std::string::npos || close == std::string::npos || close < open
-            || rest.front() != '(' || rest.back() != ')') {
+            || rest.front() != '(' || rest.back() != ')' || !trim(rest.substr(1, open - 1)).empty()) {
             invalid();
         }
         auto count = trim(rest.substr(close + 1, rest.size() - close - 2));
@@ -159,13 +160,25 @@ Instruction parseInstruction(const std::string& text, unsigned depth) {
     }
 
     // The remaining instructions accept "OP a b" as well as "OP(a, b)".
-    std::replace_if(rest.begin(), rest.end(),
-                    [](char ch) { return ch == '(' || ch == ')' || ch == ','; }, ' ');
+    if (!rest.empty() && rest.front() == '(') {
+        if (rest.back() != ')') {
+            invalid();
+        }
+        rest = rest.substr(1, rest.size() - 2);
+    }
+    if (rest.find_first_of("()") != std::string::npos) {
+        invalid();
+    }
     std::vector<std::string> args;
-    for (std::size_t at = 0; (at = rest.find_first_not_of(" \t", at)) != std::string::npos;) {
-        const auto end = rest.find_first_of(" \t", at);
-        args.push_back(rest.substr(at, end == std::string::npos ? end : end - at));
-        at = end == std::string::npos ? rest.size() : end;
+    if (rest.find(',') != std::string::npos) {
+        for (const auto& arg : split(rest, ',')) {
+            args.push_back(trim(arg));
+        }
+    } else {
+        std::istringstream words(rest);
+        for (std::string word; words >> word;) {
+            args.push_back(word);
+        }
     }
     const auto expect = [&args](std::size_t count) {
         if (args.size() != count) {
