@@ -26,10 +26,12 @@ enum class State { ready, running, sleeping, finished, terminated };
 
 constexpr std::size_t minMemory = 64;
 constexpr std::size_t maxMemory = 65536;
+// config.txt may go below 64 bytes (the quiz uses 8-byte processes and frames).
+constexpr std::size_t minConfigMemory = 2;
+// The first 64 bytes of a process (all of it if smaller), 2 bytes per variable.
 constexpr std::size_t symbolTableSize = 64;
-constexpr std::size_t maxVariables = symbolTableSize / 2;
 
-// A power of two within [64, 65536].
+// A power of two within [64, 65536]: the sizes screen -s and screen -c accept.
 bool isValidMemorySize(std::uint64_t bytes);
 
 struct Config {
@@ -138,7 +140,8 @@ private:
     enum class Outcome { completed, stalled, violated };
     using Wakeup = std::pair<Tick, ProcessId>;
 
-    ProcessId add(std::string name, std::optional<Program> program, std::size_t memory);
+    ProcessId add(std::string name, std::optional<Program> program, std::size_t memory,
+                  bool fitted = false);
     std::size_t rollMemory();
     std::size_t fitMemory(const Program& program) const;
     void enqueue(Process& process);
@@ -147,6 +150,9 @@ private:
     void runCores();
     void execute(Core& core);
     Outcome perform(Process& process);
+    std::size_t symbolPages(const ProcessSummary& process) const;
+    // Makes every page of the symbol table resident; false if a frame could not be had.
+    bool requireSymbols(const ProcessSummary& process);
     void generateArrival();
 
     Config config_;

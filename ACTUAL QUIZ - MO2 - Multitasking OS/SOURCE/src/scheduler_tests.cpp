@@ -114,7 +114,7 @@ void checkSleep() {
 
 void checkDelay() {
     auto settings = config(Algorithm::rr, 1, 2);
-    settings.executionDelay = 2;
+    settings.executionDelay = 3;  // one instruction every 3 ticks: 2 busy-wait ticks in between
     Scheduler scheduler(settings, 1);
     const auto a = scheduler.create("A", Program(2, print()));
     const auto b = scheduler.create("B", Program{print()});
@@ -145,7 +145,7 @@ void checkGenerated() {
     auto settings = config(Algorithm::rr, 16);
     settings.minInstructions = 1;
     settings.maxInstructions = 64;
-    settings.maxOverallMemory = 512;
+    settings.maxOverallMemory = 4096;  // every roll fits; a bigger process could never run
     settings.frameSize = 64;
     settings.minProcessMemory = 64;
     settings.maxProcessMemory = 4096;
@@ -320,6 +320,101 @@ void checkQuizStress() {
               << scheduler.memoryReport().memory.usedFrames << "/64\n";
 }
 
+// 8-byte frames: the 64-byte symbol table spans 8 pages, all needed for each instruction.
+void checkSmallFrames() {
+    Scheduler scheduler(quiz(1, Algorithm::rr, 10, 10, 0, 64, 8, 64), 7);
+    const auto id = scheduler.create("small", parseProgram(
+        "DECLARE a 1; DECLARE b 2; DECLARE c 3; DECLARE d 4; DECLARE e 5; ADD f e d; "
+        "WRITE 0x30 f; READ g 0x30; PRINT(\"\" + a + b + c + g)"), 64);
+    runUntilDone(scheduler, "small");
+    expect(messages(scheduler, id) == std::vector<std::string>{"1239"},
+           "Variables spread over several pages were wrong");
+}
+
+// Quiz item 4: 8-byte processes in 32-byte frames, accepted as written.
+void checkQuiz2SmallProcesses() {
+    std::ostringstream warnings;
+    {
+        std::ofstream file("test-config.txt");
+        file << "num-cpu 4\nscheduler \"rr\"\nquantum-cycles 4\nbatch-process-freq 1\n"
+                "min-ins 1000\nmax-ins 2000\ndelay-per-exec 0\nmax-overall-mem 32768\n"
+                "mem-per-frame 32\nmin-mem-per-proc 8\nmax-mem-per-proc 8\n";
+    }
+    auto settings = readConfig("test-config.txt", warnings);
+    expect(warnings.str().empty() && settings.frameSize == 32 && settings.minProcessMemory == 8,
+           "Small memory settings were not accepted as written");
+    settings.backingStore = "test-backing-store.txt";
+    Scheduler scheduler(settings, 7);
+    scheduler.startBatch();
+    std::size_t used = 0;
+    for (int sample = 0; sample < 5; ++sample) {
+        for (int i = 0; i < 200; ++i) {
+            scheduler.step();
+        }
+        expect(scheduler.utilization().used == 4, "All 4 CPUs should be busy");
+        const auto frames = scheduler.memoryReport().memory.usedFrames;
+        expect(frames > used, "Used memory should grow as processes are brought in");
+        used = frames;
+    }
+}
+
+// Quiz item 5: only one 1024-byte process fits, so executing instructions keeps paging.
+void checkQuiz2OneProcessFits() {
+    Scheduler scheduler(quiz(8, Algorithm::rr, 1, 1000, 0, 1024, 256, 1024), 7);
+    scheduler.startBatch();
+    for (int i = 0; i < 2000; ++i) {
+        scheduler.step();
+    }
+    const auto report = scheduler.memoryReport();
+    expect(report.activeTicks > 0 && report.memory.pagedIn >= report.activeTicks,
+           "Every executed instruction should page something in");
+    std::cout << "Q2-5: paged in " << report.memory.pagedIn << " for " << report.activeTicks
+              << " instructions\n";
+}
+
+// Quiz item 6: one CPU, a process every 60 ticks, delay 1: busy and idle stretches.
+void checkQuiz2Idle() {
+    auto settings = quiz(1, Algorithm::rr, 10, 30, 1, 4096, 64, 512);
+    settings.maxInstructions = 45;
+    settings.batchFrequency = 60;
+    Scheduler scheduler(settings, 7);
+    scheduler.startBatch();
+    int busy = 0;
+    int idle = 0;
+    for (int i = 0; i < 3000; ++i) {
+        scheduler.step();
+        ++(scheduler.utilization().used != 0 ? busy : idle);
+    }
+    expect(busy > 1000 && idle > 500, "Expected both busy and idle stretches");
+    std::cout << "Q2-6: busy " << busy << " ticks, idle " << idle << " ticks\n";
+}
+
+// Quiz item 7: 16 CPUs, long processes of 2 to 8 pages: utilization stays above 50%.
+void checkQuiz2Busy() {
+    auto settings = quiz(16, Algorithm::rr, 5, 5000, 4, 4096, 64, 128);
+    settings.maxProcessMemory = 512;
+    Scheduler scheduler(settings, 7);
+    scheduler.startBatch();
+    for (int i = 0; i < 2000; ++i) {
+        scheduler.step();
+        expect(i < 20 || scheduler.utilization().used > 8, "Utilization fell to 50% or below");
+    }
+    const auto report = scheduler.memoryReport();
+    expect(report.memory.pagedIn > 0 && report.memory.pagedOut > 0, "Expected paging");
+}
+
+// Quiz item 8: 32768-byte processes cannot fit in 16384 bytes, so nothing ever runs.
+void checkQuiz2Deadlock() {
+    Scheduler scheduler(quiz(8, Algorithm::rr, 4, 10000, 0, 16384, 8, 32768), 7);
+    scheduler.startBatch();
+    for (int i = 0; i < 1000; ++i) {
+        scheduler.step();
+        expect(scheduler.utilization().used == 0, "A CPU did work");
+    }
+    const auto report = scheduler.memoryReport();
+    expect(report.activeTicks == 0 && report.onCpu == 8, "Processes should be stuck on the CPUs");
+}
+
 } // namespace
 
 int main() {
@@ -339,6 +434,12 @@ int main() {
         checkQuizOneFrame();
         checkQuizFaultyProcess();
         checkQuizStress();
+        checkSmallFrames();
+        checkQuiz2SmallProcesses();
+        checkQuiz2OneProcessFits();
+        checkQuiz2Idle();
+        checkQuiz2Busy();
+        checkQuiz2Deadlock();
         std::cout << "All scheduler checks passed.\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

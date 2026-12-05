@@ -78,6 +78,7 @@ public:
     void write(ProcessId id, std::size_t address, std::uint8_t value);
 
     std::size_t frameBytes() const { return frameBytes_; }
+    std::size_t totalBytes() const { return bytes_.size(); }
     std::size_t residentBytes(ProcessId id) const;
     MemoryStats stats() const;
     void flush() { store_.flush(); }

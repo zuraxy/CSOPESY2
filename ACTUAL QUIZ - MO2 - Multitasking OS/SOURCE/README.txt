@@ -63,7 +63,10 @@ Configuration (src\config.txt):
 - num-cpu, scheduler, quantum-cycles, batch-process-freq, min-ins, max-ins,
   delay-per-exec (delays-per-exec is accepted too)
 - max-overall-mem, mem-per-frame, min-mem-per-proc, max-mem-per-proc
-  (bytes, powers of 2 from 64 to 65536)
+  (bytes, powers of 2 from 2 to 65536; sizes typed in screen -s and screen -c
+  must be 64 to 65536)
+- delay-per-exec X runs one instruction every X CPU ticks (0 and 1 both mean
+  every tick); the process busy-waits on its CPU in between.
 - Out-of-range values are adjusted with a warning.
 - Edit src\config.txt BEFORE building. The program reads the config.txt in the
   folder it is launched in, which the build copies from src.
@@ -108,6 +111,14 @@ Behaviour notes:
   printed. Other finished processes report "not found".
 - A CPU waiting for a page frame counts as idle in screen -ls, process-smi and
   vmstat.
+- A process bigger than all of physical memory (max-overall-mem) can never be
+  brought in: it stays stuck on its CPU, which counts as idle, and never
+  progresses (deadlock). A "screen -c" process created without a size is the
+  exception, since only the pages its instructions touch are brought in.
+- The symbol table is the first 64 bytes of a process (all of it if the process
+  is smaller, with room for half as many variables as bytes). With frames
+  smaller than 64 bytes it spans several pages, all of which must be in memory
+  to run an instruction.
 - scheduler-start processes use PRINT, DECLARE, ADD, SUBTRACT, FOR, READ and
   WRITE.
 - Files written to the launch folder: csopesy-backing-store.txt (recreated on

@@ -41,6 +41,10 @@ std::size_t powerOfTwoAtMost(std::size_t value) {
     return result;
 }
 
+bool isPowerOfTwoWithin(std::uint64_t bytes, std::uint64_t low) {
+    return bytes >= low && bytes <= maxMemory && (bytes & (bytes - 1)) == 0;
+}
+
 struct LoopFrame {
     const For* loop;
     std::size_t next = 0;
@@ -115,16 +119,17 @@ struct Execution {
 // The symbol table segment (the first 64 bytes of the process) must be resident.
 class Symbols {
 public:
-    Symbols(MemoryManager& memory, ProcessId id, Execution& execution)
-        : memory_(memory), id_(id), execution_(execution) {}
+    Symbols(MemoryManager& memory, ProcessId id, Execution& execution, std::size_t capacity)
+        : memory_(memory), id_(id), execution_(execution), capacity_(capacity) {}
 
-    // Declares the variable with 0 on first use. Empty when all 32 slots are taken.
+    // Declares the variable with 0 on first use. Empty when all slots are taken
+    // (32, or fewer in a process smaller than 64 bytes).
     std::optional<std::size_t> declare(const std::string& name) {
         const auto found = execution_.symbols.find(name);
         if (found != execution_.symbols.end()) {
             return found->second;
         }
-        if (execution_.symbols.size() == maxVariables) {
+        if (execution_.symbols.size() == capacity_) {
             return std::nullopt;
         }
         const std::size_t offset = execution_.symbols.size() * 2;
@@ -162,12 +167,13 @@ private:
     MemoryManager& memory_;
     ProcessId id_;
     Execution& execution_;
+    std::size_t capacity_;
 };
 
 } // namespace
 
 bool isValidMemorySize(std::uint64_t bytes) {
-    return bytes >= minMemory && bytes <= maxMemory && (bytes & (bytes - 1)) == 0;
+    return isPowerOfTwoWithin(bytes, minMemory);
 }
 
 Config readConfig(const std::filesystem::path& file, std::ostream& warnings) {
@@ -215,7 +221,7 @@ Config readConfig(const std::filesystem::path& file, std::ostream& warnings) {
         return number(take(key), key, low, high, warnings);
     };
     const auto memorySetting = [&setting, &warnings](const std::string& key) {
-        const auto value = static_cast<std::size_t>(setting(key, minMemory, maxMemory));
+        const auto value = static_cast<std::size_t>(setting(key, minConfigMemory, maxMemory));
         const std::size_t rounded = powerOfTwoAtMost(value);
         if (rounded != value) {
             warnings << "Warning: " << key << " is not a power of 2. Using " << rounded << ".\n";
@@ -265,6 +271,8 @@ struct Scheduler::Process {
     ProcessSummary summary;
     std::unique_ptr<Execution> execution;
     std::vector<LogEntry> logs;
+    // Bigger than all of physical memory, so it can never be brought in.
+    bool oversized = false;
 };
 
 Scheduler::Scheduler(Config config, std::uint32_t seed)
@@ -300,14 +308,15 @@ ProcessId Scheduler::create(std::string name, std::optional<std::size_t> memory)
 
 ProcessId Scheduler::create(std::string name, Program program, std::optional<std::size_t> memory) {
     const std::size_t size = memory ? *memory : fitMemory(program);
-    return add(std::move(name), std::optional<Program>{std::move(program)}, size);
+    return add(std::move(name), std::optional<Program>{std::move(program)}, size, !memory);
 }
 
-ProcessId Scheduler::add(std::string name, std::optional<Program> program, std::size_t memory) {
+ProcessId Scheduler::add(std::string name, std::optional<Program> program, std::size_t memory,
+                         bool fitted) {
     if (names_.find(name) != names_.end()) {
         throw std::invalid_argument("Process " + name + " already exists.");
     }
-    if (!isValidMemorySize(memory)) {
+    if (!isPowerOfTwoWithin(memory, minConfigMemory)) {
         throw std::invalid_argument("invalid memory allocation");
     }
     const ProcessId id = processes_.size();
@@ -322,9 +331,11 @@ ProcessId Scheduler::add(std::string name, std::optional<Program> program, std::
     auto execution = std::make_unique<Execution>(std::move(program), random_());
     execution->lastProgress = tick_;
     memory_.add(id, name, memory);
+    // A "screen -c" process without a size only needs the pages its instructions touch.
+    const bool oversized = memory > memory_.totalBytes() && !fitted;
     processes_.push_back({{id, std::move(name), std::chrono::system_clock::now(), State::ready,
                            std::nullopt, 0, total, memory, userDefined, std::nullopt},
-                          std::move(execution), {}});
+                          std::move(execution), {}, oversized});
     names_.emplace(processes_.back().summary.name, id);
     enqueue(processes_.back());
     return id;
@@ -396,7 +407,8 @@ MemoryReport Scheduler::memoryReport() const {
         default:
             ++report.waiting;
         }
-        const std::size_t resident = memory_.residentBytes(summary.id);
+        // A process smaller than a frame still fills the frame, but only its own bytes count here.
+        const std::size_t resident = std::min(memory_.residentBytes(summary.id), summary.memory);
         if (summary.state == State::running || resident != 0) {
             report.processes.push_back({summary.name, resident, summary.memory});
         }
@@ -439,10 +451,10 @@ Scheduler::Outcome Scheduler::perform(Process& process) {
     const auto& operation = current.instruction->operation;
     const auto* read = std::get_if<Read>(&operation);
     const auto* write = std::get_if<Write>(&operation);
-    Symbols symbols(memory_, summary.id, execution);
+    Symbols symbols(memory_, summary.id, execution, std::min(symbolTableSize, summary.memory) / 2);
 
     if (current.stage == InFlight::Stage::fetch) {
-        if (!memory_.require(summary.id, 0)) {
+        if (!requireSymbols(summary)) {
             return Outcome::stalled;
         }
         if (read || write) {
@@ -511,12 +523,26 @@ Scheduler::Outcome Scheduler::perform(Process& process) {
     }
 
     if (current.stage == InFlight::Stage::store) {
-        if (!memory_.require(summary.id, 0)) {
+        if (!requireSymbols(summary)) {
             return Outcome::stalled;
         }
         symbols.store(*symbols.declare(read->variable), current.value);
     }
     return Outcome::completed;
+}
+
+std::size_t Scheduler::symbolPages(const ProcessSummary& process) const {
+    const std::size_t bytes = std::min(symbolTableSize, process.memory);
+    return (bytes + memory_.frameBytes() - 1) / memory_.frameBytes();
+}
+
+bool Scheduler::requireSymbols(const ProcessSummary& process) {
+    for (std::size_t page = 0; page < symbolPages(process); ++page) {
+        if (!memory_.require(process.id, page)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void Scheduler::execute(Core& core) {
@@ -525,9 +551,16 @@ void Scheduler::execute(Core& core) {
     Execution& execution = *process.execution;
     ++core.usedTicks;
 
+    // It can never be brought in, so it sits on the CPU without progressing: a deadlock that
+    // counts as idle. RR still rotates such processes through the CPUs.
+    if (process.oversized) {
+        core.stalled = true;
+        return;
+    }
+
     if (execution.delayLeft != 0) {
-        // Busy waiting keeps the CPU, and a running process needs its first page.
-        core.stalled = !memory_.require(summary.id, 0);
+        // Busy waiting keeps the CPU, and a running process needs its symbol table.
+        core.stalled = !requireSymbols(summary);
         if (!core.stalled) {
             --execution.delayLeft;
             execution.lastProgress = tick_;
@@ -554,7 +587,8 @@ void Scheduler::execute(Core& core) {
         sleep ? std::optional<Tick>{sleep->ticks} : std::nullopt;
     execution.current = {};
     ++summary.completed;
-    execution.delayLeft = config_.executionDelay;
+    // delay-per-exec X: one instruction every X ticks (0 and 1 both mean every tick).
+    execution.delayLeft = config_.executionDelay > 1 ? config_.executionDelay - 1 : 0;
     if (sleepTicks) {
         summary.state = State::sleeping;
         summary.core.reset();
@@ -576,7 +610,9 @@ void Scheduler::runCores() {
         order.push_back(i);
         const ProcessId id = *cores_[i].process;
         if (processes_[id].execution->delayLeft != 0) {
-            memory_.pinIfResident(id, 0);
+            for (std::size_t page = 0; page < symbolPages(processes_[id].summary); ++page) {
+                memory_.pinIfResident(id, page);
+            }
         }
     }
     // The process that has waited longest for progress gets first claim on frames,
