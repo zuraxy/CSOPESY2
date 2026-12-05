@@ -26,11 +26,6 @@ using namespace csopesy;
 using namespace std::chrono_literals;
 
 constexpr auto tickInterval = 1ms;
-// Ticks per batch-process-freq unit. Short processes arrive often so memory stays full;
-// long ones arrive less often, so each one accounts for many ticks of paging.
-constexpr csopesy::Tick shortSpacing = 4;
-constexpr csopesy::Tick longSpacing = 80;
-constexpr csopesy::Tick longProcess = 500;  // min-ins from which processes count as long
 
 class Runtime {
 public:
@@ -51,6 +46,22 @@ public:
         return action(scheduler_);
     }
 
+    void startBatch() {
+        const std::lock_guard lock(mutex_);
+        scheduler_.startBatch();
+        draining_ = false;
+    }
+
+    void stopBatch() {
+        {
+            const std::lock_guard lock(mutex_);
+            if (scheduler_.stopBatch()) {
+                draining_ = scheduler_.hasDrainableWork();
+            }
+        }
+        wake_.notify_one();
+    }
+
 private:
     void run() {
 #ifdef _WIN32
@@ -58,8 +69,19 @@ private:
 #endif
         std::unique_lock lock(mutex_);
         try {
-            while (!wake_.wait_for(lock, tickInterval, [this] { return stopping_; })) {
+            while (!stopping_) {
+                if (!draining_
+                    && wake_.wait_for(lock, tickInterval, [this] { return stopping_ || draining_; })) {
+                    continue;
+                }
                 scheduler_.step();
+                if (draining_) {
+                    draining_ = scheduler_.hasDrainableWork();
+                    // Give console commands a chance to acquire the lock between draining ticks.
+                    lock.unlock();
+                    std::this_thread::yield();
+                    lock.lock();
+                }
             }
         } catch (const std::exception& error) {
             std::cout << "\nThe CPU clock stopped: " << error.what() << '\n';
@@ -73,6 +95,7 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stopping_ = false;
+    bool draining_ = false;
     std::thread clock_;
 };
 
@@ -379,10 +402,7 @@ int main() {
                 if (runtime) {
                     std::cout << "The emulator is already initialized.\n";
                 } else {
-                    auto config = readConfig("config.txt", std::cout);
-                    config.arrivalSpacing =
-                        config.minInstructions >= longProcess ? longSpacing : shortSpacing;
-                    runtime = std::make_unique<Runtime>(config);
+                    runtime = std::make_unique<Runtime>(readConfig("config.txt", std::cout));
                     std::cout << "Initialized.\n";
                 }
             } else if (!runtime) {
@@ -392,10 +412,10 @@ int main() {
             } else if (noArgs && name == "screen-ls") {
                 showUtilization(*runtime);
             } else if (noArgs && (name == "scheduler-start" || name == "scheduler-test")) {
-                runtime->access([](Scheduler& scheduler) { scheduler.startBatch(); });
+                runtime->startBatch();
                 std::cout << "Batch generation started.\n";
             } else if (noArgs && name == "scheduler-stop") {
-                runtime->access([](Scheduler& scheduler) { scheduler.stopBatch(); });
+                runtime->stopBatch();
                 std::cout << "Batch generation stopped.\n";
             } else if (noArgs && name == "report-util") {
                 saveReport(runtime->access([](Scheduler& scheduler) {

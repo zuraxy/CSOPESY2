@@ -37,8 +37,6 @@ struct Config {
     Algorithm algorithm = Algorithm::rr;
     Tick quantum = 5;
     Tick batchFrequency = 1;
-    // Ticks per batch-process-freq unit. 1 = a process every batch-process-freq ticks.
-    Tick arrivalSpacing = 1;
     Tick minInstructions = 1000;
     Tick maxInstructions = 2000;
     Tick executionDelay = 0;
@@ -126,7 +124,9 @@ public:
     MemoryReport memoryReport() const;
 
     void startBatch();
-    void stopBatch();
+    // Returns whether generation was running.
+    bool stopBatch();
+    bool hasDrainableWork() const;
     void step();
 
 private:
@@ -147,6 +147,7 @@ private:
     void retire(Process& process, State state);
     void dispatch();
     void runCores();
+    bool stallsOnOversizedAllocation(const ProcessSummary& process) const;
     void execute(Core& core);
     Outcome perform(Process& process);
     void generateArrival();

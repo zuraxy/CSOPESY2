@@ -408,12 +408,27 @@ MemoryReport Scheduler::memoryReport() const {
 
 void Scheduler::startBatch() {
     if (!nextArrival_) {
-        nextArrival_ = tick_ + config_.batchFrequency * config_.arrivalSpacing;
+        nextArrival_ = tick_ + config_.batchFrequency;
     }
 }
 
-void Scheduler::stopBatch() {
+bool Scheduler::stopBatch() {
+    const bool wasGenerating = nextArrival_.has_value();
     nextArrival_.reset();
+    return wasGenerating;
+}
+
+bool Scheduler::hasDrainableWork() const {
+    if (!sleeping_.empty()) {
+        return true;
+    }
+    const auto canMakeProgress = [this](ProcessId id) {
+        return !stallsOnOversizedAllocation(processes_[id].summary);
+    };
+    return std::any_of(cores_.begin(), cores_.end(), [&canMakeProgress](const Core& core) {
+               return core.process && canMakeProgress(*core.process);
+           })
+           || std::any_of(ready_.begin(), ready_.end(), canMakeProgress);
 }
 
 void Scheduler::enqueue(Process& process) {
@@ -521,6 +536,10 @@ Scheduler::Outcome Scheduler::perform(Process& process) {
     return Outcome::completed;
 }
 
+bool Scheduler::stallsOnOversizedAllocation(const ProcessSummary& process) const {
+    return !process.userDefined && process.memory > config_.maxOverallMemory;
+}
+
 void Scheduler::execute(Core& core) {
     Process& process = processes_[*core.process];
     auto& summary = process.summary;
@@ -529,7 +548,7 @@ void Scheduler::execute(Core& core) {
 
     // A generated process larger than all of memory never gets its working set: it keeps
     // paging in and out without progressing. "screen -c" processes page purely on demand.
-    if (!summary.userDefined && summary.memory > config_.maxOverallMemory) {
+    if (stallsOnOversizedAllocation(summary)) {
         const std::size_t pages = summary.memory / memory_.frameBytes();
         if (memory_.require(summary.id, execution.oversizedPage % pages)) {
             ++execution.oversizedPage;
@@ -610,7 +629,7 @@ void Scheduler::generateArrival() {
         name = (batchNumber_ < 10 ? "p0" : "p") + number;
     } while (names_.find(name) != names_.end());
     create(std::move(name));
-    *nextArrival_ += config_.batchFrequency * config_.arrivalSpacing;
+    *nextArrival_ += config_.batchFrequency;
 }
 
 void Scheduler::dispatch() {

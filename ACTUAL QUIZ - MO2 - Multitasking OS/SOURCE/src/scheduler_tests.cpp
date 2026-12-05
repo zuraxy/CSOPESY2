@@ -180,12 +180,15 @@ void checkBatch() {
     const auto id = scheduler.findLive("p01");
     expect(id && scheduler.screen(*id).process.state == State::ready,
            "Batch arrival did not enter ready queue at end of tick");
-    scheduler.stopBatch();
+    expect(scheduler.stopBatch() && scheduler.hasDrainableWork(),
+           "Stopping generation should leave queued work available to drain");
+    expect(!scheduler.stopBatch(), "Repeated stop reported that generation was still active");
     for (int i = 0; i < 20; ++i) {
         scheduler.step();
     }
     expect(scheduler.screen(*id).process.state == State::finished && !scheduler.findLive("p02"),
            "Batch stop did not preserve existing work or prevent new arrivals");
+    expect(!scheduler.hasDrainableWork(), "A finished process kept the drain active");
 }
 
 void checkParser() {
@@ -308,14 +311,14 @@ void checkQuizDeadlock() {
     const auto report = scheduler.memoryReport();
     expect(report.usedCores == 0 && report.activeTicks == 0, "Expected 0% CPU utilization");
     expect(report.memory.pagedIn > 1000 && report.memory.pagedOut > 500, "Expected paging");
+    expect(!scheduler.hasDrainableWork(), "Permanently stalled processes cannot drain");
 }
 
 // A high batch-process-freq on one CPU must leave it both busy and idle.
 void checkIdleBetweenArrivals() {
     Config settings = quiz(1, Algorithm::rr, 10, 30, 1, 4096, 64, 512);
     settings.maxInstructions = 45;
-    settings.batchFrequency = 60;
-    settings.arrivalSpacing = 4;
+    settings.batchFrequency = 240;
     Scheduler scheduler(settings, 7);
     scheduler.startBatch();
     int busy = 0;
@@ -330,9 +333,7 @@ void checkIdleBetweenArrivals() {
 
 // Mockup Q6: stress test.
 void checkQuizStress() {
-    Config settings = quiz(32, Algorithm::fcfs, 5, 100, 0, 4096, 64, 512);
-    settings.arrivalSpacing = 4;
-    Scheduler scheduler(settings, 7);
+    Scheduler scheduler(quiz(32, Algorithm::fcfs, 5, 100, 0, 4096, 64, 512), 7);
     scheduler.startBatch();
     std::uint64_t paged = 0;
     std::size_t finished = 0;

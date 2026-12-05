@@ -99,8 +99,13 @@ Example:
 ======================================
 
 Behaviour notes:
-- A CPU tick is 1 ms. Each batch-process-freq unit spans 4 ticks, or 80 ticks
-  when min-ins is 500 or more (see src\main.cpp).
+- batch-process-freq is a count of simulated CPU ticks between arrivals.
+  A value of 1 generates a process at the end of each tick.
+- The runtime requests a 1 ms pause between ticks during normal operation.
+  scheduler-stop stops arrivals and processes the remaining jobs without that
+  pause while work can still finish. Normal pacing resumes when the queue
+  drains, only permanently stalled processes remain, or a new batch starts.
+  Instruction delays and scheduling still use simulated CPU ticks.
 - A process made by screen -s or scheduler-start that is larger than
   max-overall-mem keeps paging but never progresses. "screen -c" processes are
   not limited this way.
