@@ -72,3 +72,5 @@ Testing/
 
 # Spec screenshots / reference material (local only)
 CONTEXT/
+Claude outputs/
+__pycache__/
