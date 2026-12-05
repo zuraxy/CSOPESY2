@@ -145,7 +145,7 @@ void checkGenerated() {
     auto settings = config(Algorithm::rr, 16);
     settings.minInstructions = 1;
     settings.maxInstructions = 64;
-    settings.maxOverallMemory = 512;
+    settings.maxOverallMemory = 4096;
     settings.frameSize = 64;
     settings.minProcessMemory = 64;
     settings.maxProcessMemory = 4096;
@@ -298,9 +298,41 @@ void checkQuizFaultyProcess() {
     expect(scheduler.memoryReport().memory.pagedOut >= 2, "Q5 should have swapped pages");
 }
 
+// Actual quiz Q8: processes twice the size of memory never progress.
+void checkQuizDeadlock() {
+    Scheduler scheduler(quiz(8, Algorithm::rr, 4, 10000, 0, 16384, 64, 32768), 7);
+    scheduler.startBatch();
+    for (int i = 0; i < 1000; ++i) {
+        scheduler.step();
+    }
+    const auto report = scheduler.memoryReport();
+    expect(report.usedCores == 0 && report.activeTicks == 0, "Expected 0% CPU utilization");
+    expect(report.memory.pagedIn > 1000 && report.memory.pagedOut > 500, "Expected paging");
+}
+
+// A high batch-process-freq on one CPU must leave it both busy and idle.
+void checkIdleBetweenArrivals() {
+    Config settings = quiz(1, Algorithm::rr, 10, 30, 1, 4096, 64, 512);
+    settings.maxInstructions = 45;
+    settings.batchFrequency = 60;
+    settings.arrivalSpacing = 4;
+    Scheduler scheduler(settings, 7);
+    scheduler.startBatch();
+    int busy = 0;
+    int idle = 0;
+    for (int i = 0; i < 2400; ++i) {
+        scheduler.step();
+        ++(scheduler.utilization().used == 1 ? busy : idle);
+    }
+    expect(busy > 400 && idle > 1000, "Expected both 100% and 0% CPU utilization");
+    expect(scheduler.memoryReport().memory.pagedOut == 0, "Memory should be generous");
+}
+
 // Mockup Q6: stress test.
 void checkQuizStress() {
-    Scheduler scheduler(quiz(32, Algorithm::fcfs, 5, 100, 0, 4096, 64, 512), 7);
+    Config settings = quiz(32, Algorithm::fcfs, 5, 100, 0, 4096, 64, 512);
+    settings.arrivalSpacing = 4;
+    Scheduler scheduler(settings, 7);
     scheduler.startBatch();
     std::uint64_t paged = 0;
     std::size_t finished = 0;
@@ -338,6 +370,8 @@ int main() {
         checkQuizThrashing();
         checkQuizOneFrame();
         checkQuizFaultyProcess();
+        checkQuizDeadlock();
+        checkIdleBetweenArrivals();
         checkQuizStress();
         std::cout << "All scheduler checks passed.\n";
     } catch (const std::exception& error) {

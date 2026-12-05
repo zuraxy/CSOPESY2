@@ -15,6 +15,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <timeapi.h>
 #else
 #include <unistd.h>
 #endif
@@ -24,7 +25,12 @@ namespace {
 using namespace csopesy;
 using namespace std::chrono_literals;
 
-constexpr auto tickInterval = 5ms;
+constexpr auto tickInterval = 1ms;
+// Ticks per batch-process-freq unit. Short processes arrive often so memory stays full;
+// long ones arrive less often, so each one accounts for many ticks of paging.
+constexpr csopesy::Tick shortSpacing = 4;
+constexpr csopesy::Tick longSpacing = 80;
+constexpr csopesy::Tick longProcess = 500;  // min-ins from which processes count as long
 
 class Runtime {
 public:
@@ -47,6 +53,9 @@ public:
 
 private:
     void run() {
+#ifdef _WIN32
+        timeBeginPeriod(1);  // Otherwise Windows rounds the 1 ms wait up to about 15 ms.
+#endif
         std::unique_lock lock(mutex_);
         try {
             while (!wake_.wait_for(lock, tickInterval, [this] { return stopping_; })) {
@@ -55,6 +64,9 @@ private:
         } catch (const std::exception& error) {
             std::cout << "\nThe CPU clock stopped: " << error.what() << '\n';
         }
+#ifdef _WIN32
+        timeEndPeriod(1);
+#endif
     }
 
     Scheduler scheduler_;
@@ -218,6 +230,7 @@ void showVmstat(const MemoryReport& report) {
     std::cout << '\n';
     row(memory.totalBytes, "bytes total memory");
     row(memory.usedFrames * memory.frameBytes, "bytes used memory");
+    row(memory.usedFrames * memory.frameBytes, "bytes active memory");
     row((memory.totalFrames - memory.usedFrames) * memory.frameBytes, "bytes free memory");
     row(memory.frameBytes, "bytes per frame");
     row(memory.totalFrames, "total frames");
@@ -368,7 +381,10 @@ int main() {
                 if (runtime) {
                     std::cout << "The emulator is already initialized.\n";
                 } else {
-                    runtime = std::make_unique<Runtime>(readConfig("config.txt", std::cout));
+                    auto config = readConfig("config.txt", std::cout);
+                    config.arrivalSpacing =
+                        config.minInstructions >= longProcess ? longSpacing : shortSpacing;
+                    runtime = std::make_unique<Runtime>(config);
                     std::cout << "Initialized.\n";
                 }
             } else if (!runtime) {

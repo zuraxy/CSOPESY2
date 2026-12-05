@@ -9,6 +9,9 @@ set_target_properties(emulator PROPERTIES CXX_EXTENSIONS OFF)
 
 add_executable(csopesy src/main.cpp)
 target_link_libraries(csopesy PRIVATE emulator Threads::Threads)
+if(WIN32)
+    target_link_libraries(csopesy PRIVATE winmm)
+endif()
 set_target_properties(csopesy PROPERTIES CXX_EXTENSIONS OFF)
 configure_file(src/config.txt config.txt COPYONLY)
 

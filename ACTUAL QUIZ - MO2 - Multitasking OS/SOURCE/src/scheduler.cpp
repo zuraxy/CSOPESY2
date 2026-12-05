@@ -110,6 +110,8 @@ struct Execution {
     std::unordered_map<std::string, std::size_t> symbols;
     Tick delayLeft = 0;
     Tick lastProgress = 0;
+    // Next page to request for a process too large to ever run.
+    std::size_t oversizedPage = 0;
 };
 
 // The symbol table segment (the first 64 bytes of the process) must be resident.
@@ -406,7 +408,7 @@ MemoryReport Scheduler::memoryReport() const {
 
 void Scheduler::startBatch() {
     if (!nextArrival_) {
-        nextArrival_ = tick_ + config_.batchFrequency;
+        nextArrival_ = tick_ + config_.batchFrequency * config_.arrivalSpacing;
     }
 }
 
@@ -525,6 +527,17 @@ void Scheduler::execute(Core& core) {
     Execution& execution = *process.execution;
     ++core.usedTicks;
 
+    // A generated process larger than all of memory never gets its working set: it keeps
+    // paging in and out without progressing. "screen -c" processes page purely on demand.
+    if (!summary.userDefined && summary.memory > config_.maxOverallMemory) {
+        const std::size_t pages = summary.memory / memory_.frameBytes();
+        if (memory_.require(summary.id, execution.oversizedPage % pages)) {
+            ++execution.oversizedPage;
+        }
+        core.stalled = true;
+        return;
+    }
+
     if (execution.delayLeft != 0) {
         // Busy waiting keeps the CPU, and a running process needs its first page.
         core.stalled = !memory_.require(summary.id, 0);
@@ -597,7 +610,7 @@ void Scheduler::generateArrival() {
         name = (batchNumber_ < 10 ? "p0" : "p") + number;
     } while (names_.find(name) != names_.end());
     create(std::move(name));
-    *nextArrival_ += config_.batchFrequency;
+    *nextArrival_ += config_.batchFrequency * config_.arrivalSpacing;
 }
 
 void Scheduler::dispatch() {

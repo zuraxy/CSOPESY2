@@ -99,6 +99,11 @@ Example:
 ======================================
 
 Behaviour notes:
+- A CPU tick is 1 ms. Each batch-process-freq unit spans 4 ticks, or 80 ticks
+  when min-ins is 500 or more (see src\main.cpp).
+- A process made by screen -s or scheduler-start that is larger than
+  max-overall-mem keeps paging but never progresses. "screen -c" processes are
+  not limited this way.
 - If "screen -c" is given without a memory size, the memory starts at
   min-mem-per-proc and doubles until every READ/WRITE address fits. A size that
   is typed in is enforced: addresses outside it cause an access violation.
