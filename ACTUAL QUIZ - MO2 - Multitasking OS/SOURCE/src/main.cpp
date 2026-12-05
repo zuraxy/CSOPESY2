@@ -1,5 +1,6 @@
 #include "scheduler.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <ctime>
@@ -31,8 +32,10 @@ public:
     explicit Runtime(Config config) : scheduler_(config), clock_([this] { run(); }) {}
 
     ~Runtime() {
+        ++waiting_;
         {
             const std::lock_guard lock(mutex_);
+            --waiting_;
             stopping_ = true;
         }
         wake_.notify_one();
@@ -41,16 +44,49 @@ public:
 
     template <typename Action>
     auto access(Action action) {
+        ++waiting_;  // a draining clock steps aside for this (see run)
         const std::lock_guard lock(mutex_);
+        --waiting_;
         return action(scheduler_);
+    }
+
+    void startBatch() {
+        access([this](Scheduler& scheduler) {
+            scheduler.startBatch();
+            draining_ = false;
+        });
+    }
+
+    // Stops arrivals. The processes already made then run without the pause between ticks,
+    // so a stopped batch finishes as fast as this computer allows.
+    void stopBatch() {
+        access([this](Scheduler& scheduler) {
+            if (scheduler.stopBatch()) {
+                draining_ = scheduler.hasDrainableWork();
+            }
+        });
+        wake_.notify_one();
     }
 
 private:
     void run() {
         std::unique_lock lock(mutex_);
         try {
-            while (!wake_.wait_for(lock, tickInterval, [this] { return stopping_; })) {
+            while (!stopping_) {
+                if (!draining_
+                    && wake_.wait_for(lock, tickInterval, [this] { return stopping_ || draining_; })) {
+                    continue;
+                }
                 scheduler_.step();
+                if (draining_) {
+                    draining_ = scheduler_.hasDrainableWork();
+                    // Draining ticks have no pause, so hand the lock to any waiting command.
+                    while (waiting_ != 0) {
+                        lock.unlock();
+                        std::this_thread::yield();
+                        lock.lock();
+                    }
+                }
             }
         } catch (const std::exception& error) {
             std::cout << "\nThe CPU clock stopped: " << error.what() << '\n';
@@ -61,6 +97,8 @@ private:
     std::mutex mutex_;
     std::condition_variable wake_;
     bool stopping_ = false;
+    bool draining_ = false;
+    std::atomic<int> waiting_{0};
     std::thread clock_;
 };
 
@@ -218,6 +256,7 @@ void showVmstat(const MemoryReport& report) {
     std::cout << '\n';
     row(memory.totalBytes, "bytes total memory");
     row(memory.usedFrames * memory.frameBytes, "bytes used memory");
+    row(memory.usedFrames * memory.frameBytes, "bytes active memory");
     row((memory.totalFrames - memory.usedFrames) * memory.frameBytes, "bytes free memory");
     row(memory.frameBytes, "bytes per frame");
     row(memory.totalFrames, "total frames");
@@ -378,10 +417,10 @@ int main() {
             } else if (noArgs && name == "screen-ls") {
                 showUtilization(*runtime);
             } else if (noArgs && (name == "scheduler-start" || name == "scheduler-test")) {
-                runtime->access([](Scheduler& scheduler) { scheduler.startBatch(); });
+                runtime->startBatch();
                 std::cout << "Batch generation started.\n";
             } else if (noArgs && name == "scheduler-stop") {
-                runtime->access([](Scheduler& scheduler) { scheduler.stopBatch(); });
+                runtime->stopBatch();
                 std::cout << "Batch generation stopped.\n";
             } else if (noArgs && name == "report-util") {
                 saveReport(runtime->access([](Scheduler& scheduler) {

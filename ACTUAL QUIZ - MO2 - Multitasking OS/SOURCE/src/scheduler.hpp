@@ -126,7 +126,10 @@ public:
     MemoryReport memoryReport() const;
 
     void startBatch();
-    void stopBatch();
+    // Returns whether generation was running.
+    bool stopBatch();
+    // Whether a process can still make progress (a stopped batch is then run without pauses).
+    bool hasDrainableWork() const;
     void step();
 
 private:

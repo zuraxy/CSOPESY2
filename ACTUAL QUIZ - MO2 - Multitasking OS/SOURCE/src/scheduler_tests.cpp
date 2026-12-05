@@ -180,12 +180,15 @@ void checkBatch() {
     const auto id = scheduler.findLive("p01");
     expect(id && scheduler.screen(*id).process.state == State::ready,
            "Batch arrival did not enter ready queue at end of tick");
-    scheduler.stopBatch();
+    expect(scheduler.stopBatch() && scheduler.hasDrainableWork(),
+           "Stopping generation should leave queued work available to drain");
+    expect(!scheduler.stopBatch(), "Repeated stop reported that generation was still active");
     for (int i = 0; i < 20; ++i) {
         scheduler.step();
     }
     expect(scheduler.screen(*id).process.state == State::finished && !scheduler.findLive("p02"),
            "Batch stop did not preserve existing work or prevent new arrivals");
+    expect(!scheduler.hasDrainableWork(), "A finished process kept the drain active");
 }
 
 void checkParser() {
@@ -413,6 +416,9 @@ void checkQuiz2Deadlock() {
     }
     const auto report = scheduler.memoryReport();
     expect(report.activeTicks == 0 && report.onCpu == 8, "Processes should be stuck on the CPUs");
+    expect(report.memory.pagedIn > 1000 && report.memory.pagedOut > 0,
+           "Stuck processes should keep paging");
+    expect(!scheduler.hasDrainableWork(), "Stuck processes cannot drain");
 }
 
 } // namespace

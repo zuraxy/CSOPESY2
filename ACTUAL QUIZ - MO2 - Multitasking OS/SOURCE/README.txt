@@ -102,6 +102,8 @@ Example:
 ======================================
 
 Behaviour notes:
+- batch-process-freq is a count of simulated CPU ticks between arrivals.
+  A value of 1 generates a process at the end of each tick.
 - If "screen -c" is given without a memory size, the memory starts at
   min-mem-per-proc and doubles until every READ/WRITE address fits. A size that
   is typed in is enforced: addresses outside it cause an access violation.
@@ -112,9 +114,14 @@ Behaviour notes:
 - A CPU waiting for a page frame counts as idle in screen -ls, process-smi and
   vmstat.
 - A process bigger than all of physical memory (max-overall-mem) can never be
-  brought in: it stays stuck on its CPU, which counts as idle, and never
-  progresses (deadlock). A "screen -c" process created without a size is the
-  exception, since only the pages its instructions touch are brought in.
+  brought in whole: it keeps paging its pages in and out, one per tick, but
+  never progresses (deadlock), and its CPU counts as idle. A "screen -c" process
+  created without a size is the exception, since only the pages its
+  instructions touch are brought in.
+- scheduler-stop stops arrivals, then runs the processes already made without
+  the pause between ticks until they finish (or only stuck ones remain), so a
+  stopped batch completes as fast as the computer allows. scheduler-start
+  restores normal pacing. Delays and quanta still count simulated ticks.
 - The symbol table is the first 64 bytes of a process (all of it if the process
   is smaller, with room for half as many variables as bytes). With frames
   smaller than 64 bytes it spans several pages, all of which must be in memory

@@ -114,6 +114,8 @@ struct Execution {
     std::unordered_map<std::string, std::size_t> symbols;
     Tick delayLeft = 0;
     Tick lastProgress = 0;
+    // Next page an oversized process tries to bring in.
+    std::size_t oversizedPage = 0;
 };
 
 // The symbol table segment (the first 64 bytes of the process) must be resident.
@@ -422,8 +424,22 @@ void Scheduler::startBatch() {
     }
 }
 
-void Scheduler::stopBatch() {
+bool Scheduler::stopBatch() {
+    const bool wasGenerating = nextArrival_.has_value();
     nextArrival_.reset();
+    return wasGenerating;
+}
+
+bool Scheduler::hasDrainableWork() const {
+    if (!sleeping_.empty()) {
+        return true;
+    }
+    const auto canProgress = [this](ProcessId id) { return !processes_[id].oversized; };
+    return std::any_of(cores_.begin(), cores_.end(),
+                       [&canProgress](const Core& core) {
+                           return core.process && canProgress(*core.process);
+                       })
+        || std::any_of(ready_.begin(), ready_.end(), canProgress);
 }
 
 void Scheduler::enqueue(Process& process) {
@@ -551,9 +567,13 @@ void Scheduler::execute(Core& core) {
     Execution& execution = *process.execution;
     ++core.usedTicks;
 
-    // It can never be brought in, so it sits on the CPU without progressing: a deadlock that
-    // counts as idle. RR still rotates such processes through the CPUs.
+    // It can never be brought in whole: it keeps paging its pages in and out, one per tick,
+    // but never progresses (deadlock), so its CPU counts as idle. RR still rotates it.
     if (process.oversized) {
+        const std::size_t pages = summary.memory / memory_.frameBytes();
+        if (memory_.require(summary.id, execution.oversizedPage % pages)) {
+            ++execution.oversizedPage;
+        }
         core.stalled = true;
         return;
     }
