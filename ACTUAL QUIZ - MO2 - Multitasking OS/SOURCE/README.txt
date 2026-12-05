@@ -109,11 +109,10 @@ Behaviour notes:
   is typed in is enforced: addresses outside it cause an access violation.
 - A READ/WRITE address is valid if both bytes of the uint16 are inside the
   process memory.
-- "screen -r" can still open a finished "screen -c" process to show what it
-  printed. Other finished processes report "not found".
+- "screen -r" on a finished process reports "Process <name> not found."
 - A CPU waiting for a page frame counts as idle in screen -ls, process-smi and
   vmstat.
-- scheduler-start processes use PRINT, DECLARE, ADD, SUBTRACT, FOR, READ and
-  WRITE.
+- scheduler-start processes use PRINT, DECLARE, ADD, SUBTRACT, SLEEP, FOR, READ
+  and WRITE.
 - Files written to the launch folder: csopesy-backing-store.txt (recreated on
   initialize) and csopesy-log.txt (from report-util).

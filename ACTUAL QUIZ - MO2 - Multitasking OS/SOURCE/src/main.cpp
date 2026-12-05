@@ -330,9 +330,7 @@ void screenCommand(const std::string& line, const std::vector<std::string>& comm
             std::cout << violationMessage(*found) << '\n';
             return;
         }
-        // Finished scheduler processes are gone; finished "screen -c" processes can still
-        // be opened to read what their instructions printed.
-        if (!found || (found->state == State::finished && !found->userDefined)) {
+        if (!found || found->state == State::finished) {
             std::cout << "Process " << command[2] << " not found.\n";
             return;
         }

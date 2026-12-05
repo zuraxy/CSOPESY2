@@ -293,9 +293,8 @@ Instruction generateInstruction(std::minstd_rand& random, const std::string& nam
             pick(0, static_cast<int>((memory - base) / 2) - 1));
     };
 
-    // SLEEP is not generated: scheduler-start processes should keep competing for CPU and memory.
-    const int operation = pick(0, depth < 3 && budget > 1 ? 6 : 5);
-    if (operation == 6) {
+    const int operation = pick(0, depth < 3 && budget > 1 ? 7 : 6);
+    if (operation == 7) {
         const auto repeats = static_cast<std::uint32_t>(
             pick(1, static_cast<int>(std::min<Tick>(3, budget))));
         const auto bodyTicks = static_cast<Tick>(
@@ -321,6 +320,8 @@ Instruction generateInstruction(std::minstd_rand& random, const std::string& nam
         return {Read{variable(), dataAddress()}};
     case 4:
         return {Write{dataAddress(), operandValue()}};
+    case 5:
+        return {Sleep{static_cast<std::uint8_t>(pick(1, 5))}};
     default:
         return {Print{{{"Hello world from " + name + "!", false}}}};
     }
